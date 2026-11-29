@@ -38,6 +38,7 @@
     { id: 'kubernetes', icon: '☸', label: 'K8S' },
     { id: 'git', icon: '⎇', label: 'GIT' },
     { id: 'ssh', icon: '⇋', label: 'SSH' },
+    { id: 'runbooks', icon: '☰', label: 'RUNBOOKS' },
     { id: 'plugins', icon: '⚡', label: 'PLUGINS' },
   ];
 </script>

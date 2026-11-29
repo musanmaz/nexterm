@@ -152,6 +152,149 @@ export async function sendChatWithProvider(
   return sendOpenAICompatible(url, headers, model, messages, sysPrompt);
 }
 
+export async function streamChatMessage(
+  messages: ChatMessage[],
+  config: AIChatConfig,
+  mode: ChatMode | undefined,
+  context: AIContext | undefined,
+  onDelta: (chunk: string) => void,
+): Promise<string> {
+  const { url, headers, model } = buildEndpointLegacy(config);
+  const sysPrompt = getSystemPrompt(mode, context);
+  if (config.provider === 'anthropic') return streamAnthropic(url, headers, model, messages, sysPrompt, onDelta);
+  if (config.provider === 'ollama') return streamOllama(url, headers, model, messages, sysPrompt, onDelta);
+  return streamOpenAICompatible(url, headers, model, messages, sysPrompt, onDelta);
+}
+
+export async function streamChatWithProvider(
+  messages: ChatMessage[],
+  provider: AIProvider,
+  mode: ChatMode | undefined,
+  context: AIContext | undefined,
+  onDelta: (chunk: string) => void,
+): Promise<string> {
+  const { url, headers, model } = buildEndpointFromProvider(provider);
+  const sysPrompt = getSystemPrompt(mode, context);
+  if (provider.type === 'anthropic') return streamAnthropic(url, headers, model, messages, sysPrompt, onDelta);
+  if (provider.type === 'ollama') return streamOllama(url, headers, model, messages, sysPrompt, onDelta);
+  return streamOpenAICompatible(url, headers, model, messages, sysPrompt, onDelta);
+}
+
+async function readSse(res: Response, onEvent: (json: Record<string, unknown>) => void): Promise<void> {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Streaming is not supported by this response');
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() || '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try { onEvent(JSON.parse(payload)); } catch { /* ignore keepalives */ }
+    }
+  }
+}
+
+async function streamOpenAICompatible(
+  url: string, headers: Record<string, string>, model: string, messages: ChatMessage[], sysPrompt: string, onDelta: (chunk: string) => void,
+): Promise<string> {
+  const body: Record<string, unknown> = {
+    model,
+    stream: true,
+    messages: [
+      { role: 'system', content: sysPrompt },
+      ...messages.map(m => ({ role: m.role, content: m.content })),
+    ],
+    max_tokens: 2048,
+  };
+  if (!NO_TEMPERATURE_MODELS.test(model)) body.temperature = 0.7;
+  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`);
+  let full = '';
+  const ctype = res.headers.get('content-type') || '';
+  if (ctype.includes('application/json') && !ctype.includes('event-stream')) {
+    const data = await res.json();
+    full = data.choices?.[0]?.message?.content || '';
+    if (full) onDelta(full);
+    return full || 'No response';
+  }
+  await readSse(res, (json) => {
+    const choices = json.choices as { delta?: { content?: string } }[] | undefined;
+    const piece = choices?.[0]?.delta?.content || '';
+    if (piece) { full += piece; onDelta(piece); }
+  });
+  return full || 'No response';
+}
+
+async function streamAnthropic(
+  url: string, headers: Record<string, string>, model: string, messages: ChatMessage[], sysPrompt: string, onDelta: (chunk: string) => void,
+): Promise<string> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      max_tokens: 2048,
+      stream: true,
+      system: sysPrompt,
+      messages: messages.map(m => ({ role: m.role, content: m.content })),
+    }),
+  });
+  if (!res.ok) throw new Error(`Anthropic error ${res.status}: ${await res.text()}`);
+  let full = '';
+  await readSse(res, (json) => {
+    const delta = json.delta as { text?: string } | undefined;
+    const piece = delta?.text || '';
+    if (piece) { full += piece; onDelta(piece); }
+  });
+  return full || 'No response';
+}
+
+async function streamOllama(
+  url: string, headers: Record<string, string>, model: string, messages: ChatMessage[], sysPrompt: string, onDelta: (chunk: string) => void,
+): Promise<string> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      stream: true,
+      messages: [
+        { role: 'system', content: sysPrompt },
+        ...messages.map(m => ({ role: m.role, content: m.content })),
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`Ollama error ${res.status}: ${await res.text()}`);
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Streaming is not supported by this response');
+  const decoder = new TextDecoder();
+  let buf = '';
+  let full = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const json = JSON.parse(line);
+        const piece = json.message?.content || '';
+        if (piece) { full += piece; onDelta(piece); }
+      } catch { /* partial line */ }
+    }
+  }
+  return full || 'No response';
+}
+
 export async function getCommandSuggestion(
   partialCommand: string,
   provider: AIProvider,

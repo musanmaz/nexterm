@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { K8sContext, K8sPod, K8sDeployment, K8sService, K8sNamespace, ClusterProfile } from '$lib/types';
-  import { k8sScaleDeployment, k8sRestartDeployment, k8sDeletePod } from '$lib/utils/ipc';
+  import type { K8sContext, K8sPod, K8sDeployment, K8sService, K8sNamespace, ClusterProfile, K8sEvent } from '$lib/types';
+  import { k8sScaleDeployment, k8sRestartDeployment, k8sDeletePod, k8sGetEvents } from '$lib/utils/ipc';
   import Modal from '$lib/components/shared/Modal.svelte';
 
   let {
@@ -25,6 +25,8 @@
     onaddcluster,
     onremovecluster,
     onactivatecluster,
+    onask,
+    onportforward,
   }: {
     available?: boolean;
     ocAvailable?: boolean;
@@ -47,9 +49,15 @@
     onaddcluster?: (profile: ClusterProfile) => void;
     onremovecluster?: (id: string) => void;
     onactivatecluster?: (id: string) => void;
+    onask?: (prompt: string) => void;
+    onportforward?: (namespace: string, pod: string, ports: string) => void;
   } = $props();
 
-  let activeTab = $state<'pods' | 'deployments' | 'services'>('pods');
+  let activeTab = $state<'pods' | 'deployments' | 'services' | 'events'>('pods');
+  let events = $state<K8sEvent[]>([]);
+  let eventsError = $state('');
+  let pfPod = $state('');
+  let pfPorts = $state('8080:80');
   let actionMsg = $state('');
   let scaleTarget = $state<{ name: string; ns: string; replicas: number } | null>(null);
   let showAddCluster = $state(false);
@@ -61,6 +69,16 @@
   let newUsername = $state('');
   let newPassword = $state('');
   let newInsecureSkipTls = $state(true);
+
+  async function loadEvents() {
+    eventsError = '';
+    try {
+      events = await k8sGetEvents(currentNamespace, kubeconfig);
+    } catch (e) {
+      events = [];
+      eventsError = String(e);
+    }
+  }
 
   function resetForm() {
     newClusterType = 'openshift';
@@ -239,11 +257,12 @@
         { id: 'pods' as const, label: 'PODS', count: pods.length },
         { id: 'deployments' as const, label: 'DEPLOY', count: deployments.length },
         { id: 'services' as const, label: 'SVC', count: services.length },
+        { id: 'events' as const, label: 'EVENTS', count: events.length },
       ] as tab}
         <button
           type="button"
           style="flex:1;padding:6px;font-size:9px;letter-spacing:1px;border:none;cursor:pointer;border-bottom:2px solid {activeTab === tab.id ? 'var(--color-primary)' : 'transparent'};background:{activeTab === tab.id ? 'var(--color-bg-panel)' : 'transparent'};color:{activeTab === tab.id ? 'var(--color-text-bright)' : 'var(--color-text)'};"
-          onclick={() => activeTab = tab.id}
+          onclick={() => { activeTab = tab.id; if (tab.id === 'events') loadEvents(); }}
         >{tab.label} <span style="opacity:0.5;">({tab.count})</span></button>
       {/each}
     </div>
@@ -265,6 +284,7 @@
                 <button type="button" style="padding:2px 6px;font-size:8px;background:var(--color-accent);color:#fff;border:none;cursor:pointer;" onclick={() => onexec?.(pod.name, pod.namespace, pod.containers[0])} title="Shell into pod">SH</button>
                 <button type="button" style="padding:2px 6px;font-size:8px;background:var(--color-primary);color:#000;border:none;cursor:pointer;" onclick={() => onlogs?.(pod.name, pod.namespace, pod.containers[0])} title="View logs">LOG</button>
               {/if}
+              <button type="button" style="padding:2px 6px;font-size:8px;background:transparent;color:var(--color-primary);border:1px solid var(--color-border);cursor:pointer;" onclick={() => onask?.(`Kubernetes pod ${pod.name} in ${pod.namespace} is ${pod.status}, ready ${pod.ready}, restarts ${pod.restarts}, node ${pod.node}. What should I check?`)} title="Ask AI">AI</button>
               <button type="button" style="padding:2px 6px;font-size:8px;background:var(--color-error);color:#fff;border:none;cursor:pointer;" onclick={() => handleDeletePod(pod.namespace, pod.name)} title="Delete pod">✕</button>
             </div>
           </div>
@@ -321,6 +341,22 @@
         {#if services.length === 0}
           <div style="text-align:center;padding:24px;font-size:10px;color:var(--color-text);opacity:0.5;">No services found in this namespace</div>
         {/if}
+      {:else if activeTab === 'events'}
+        <div style="display:flex;gap:4px;padding:6px;border-bottom:1px solid var(--color-border);">
+          <input bind:value={pfPod} placeholder="pod" style="width:40%;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text);font-size:10px;padding:3px;outline:none;" />
+          <input bind:value={pfPorts} placeholder="8080:80" style="flex:1;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text);font-size:10px;padding:3px;outline:none;" />
+          <button type="button" style="font-size:8px;padding:3px 6px;background:var(--color-accent);color:#fff;border:none;cursor:pointer;" onclick={() => { if (pfPod.trim() && pfPorts.trim()) onportforward?.(currentNamespace, pfPod.trim(), pfPorts.trim()); }}>FWD</button>
+        </div>
+        {#if eventsError}
+          <div style="padding:8px;font-size:10px;color:var(--color-error);">{eventsError}</div>
+        {/if}
+        {#each events as event}
+          <div style="padding:6px 8px;border-bottom:1px solid var(--color-border);">
+            <div style="font-size:10px;color:{event.level === 'Warning' ? 'var(--color-warning)' : 'var(--color-text-bright)'};">{event.reason} · {event.involved}</div>
+            <div style="font-size:9px;color:var(--color-text);opacity:0.7;">{event.message}</div>
+            <div style="font-size:8px;opacity:0.4;">{event.age}</div>
+          </div>
+        {/each}
       {/if}
     </div>
   {/if}

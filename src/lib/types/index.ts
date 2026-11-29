@@ -61,6 +61,8 @@ export interface AppSettings {
   aiProviders: AIProvider[];
   activeProviderId: string;
   terminalProfiles?: TerminalProfile[];
+  shellIntegration?: boolean;
+  mcpCommand?: string;
 }
 
 export type AIProviderType = 'openai' | 'anthropic' | 'ollama' | 'litellm' | 'openai-compatible';
@@ -109,14 +111,32 @@ export interface TerminalTab {
   sessionId: string | null;
   isActive: boolean;
   profileId?: string;
+  cwd?: string;
+  shell?: string;
+  startupCommand?: string;
 }
 
 export interface TerminalProfile {
   id: string;
   name: string;
   shell: string;
+  cwd?: string;
   startupCommand?: string;
   icon?: string;
+}
+
+export interface K8sEvent {
+  reason: string;
+  message: string;
+  level: string;
+  involved: string;
+  age: string;
+}
+
+export interface CommandLogEntry {
+  cmd: string;
+  ts: number;
+  exitCode?: number;
 }
 
 export interface SplitPaneConfig {

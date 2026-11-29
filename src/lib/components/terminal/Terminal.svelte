@@ -4,16 +4,25 @@
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
   import { WebLinksAddon } from '@xterm/addon-web-links';
+  import { SearchAddon } from '@xterm/addon-search';
   import { getTerminalTheme } from '$lib/utils/theme';
   import { ptySpawn, ptyWrite, ptyResize, ptyKill, ptyGetCwd, onPtyOutput, onPtyExit } from '$lib/utils/ipc';
+  import { SHELL_INTEGRATION_LINE } from '$lib/utils/shell-integration';
   import type { PtySessionInfo, Theme } from '$lib/types';
 
-  let { theme = null, fontSize = 14, onsession, oncwd, oncommand }: {
+  let { theme = null, fontSize = 14, shell = '', initialCwd = '', shellIntegration = false, suggestion = '', searchOpen = false, onsession, oncwd, oncommand, onsuggest, onexitcode }: {
     theme?: Theme | null;
     fontSize?: number;
+    shell?: string;
+    initialCwd?: string;
+    shellIntegration?: boolean;
+    suggestion?: string;
+    searchOpen?: boolean;
     onsession?: (sessionId: string) => void;
     oncwd?: (path: string) => void;
     oncommand?: (cmd: string) => void;
+    onsuggest?: (partial: string) => void;
+    onexitcode?: (code: number) => void;
   } = $props();
 
   let container: HTMLDivElement;
@@ -29,6 +38,24 @@
     });
   });
   let session: PtySessionInfo | null = null;
+  let searchAddon: SearchAddon | null = null;
+  let searchQuery = $state('');
+  let searchInput = $state<HTMLInputElement | undefined>(undefined);
+  let typedBuffer = $state('');
+  let ghost = '';
+  $effect(() => { ghost = suggestion; });
+  let suggestTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (searchOpen) searchInput?.focus();
+  });
+
+  function runSearch(forward: boolean) {
+    if (!searchAddon || !searchQuery) return;
+    const opts = { caseSensitive: false };
+    if (forward) searchAddon.findNext(searchQuery, opts);
+    else searchAddon.findPrevious(searchQuery, opts);
+  }
   let unlistenOutput: (() => void) | null = null;
   let unlistenExit: (() => void) | null = null;
   let resizeObserver: ResizeObserver | null = null;
@@ -77,6 +104,8 @@
     fitAddon = new FitAddon();
     xterm.loadAddon(fitAddon);
     xterm.loadAddon(new WebLinksAddon());
+    searchAddon = new SearchAddon();
+    xterm.loadAddon(searchAddon);
 
     xterm.open(container);
 
@@ -92,6 +121,15 @@
       return false;
     });
 
+    xterm.parser.registerOscHandler(133, (data) => {
+      if (data.startsWith('D')) {
+        const raw = data.split(';')[1];
+        const code = raw === undefined || raw === '' ? 0 : Number.parseInt(raw, 10);
+        if (!Number.isNaN(code)) onexitcode?.(code);
+      }
+      return true;
+    });
+
     try {
       xterm.loadAddon(new WebglAddon());
     } catch {
@@ -101,8 +139,12 @@
     fitAddon.fit();
 
     try {
-      session = await ptySpawn(xterm.rows, xterm.cols);
+      session = await ptySpawn(xterm.rows, xterm.cols, shell || undefined, initialCwd || undefined);
       onsession?.(session.id);
+      if (shellIntegration && session) {
+        const sid = session.id;
+        setTimeout(() => { ptyWrite(sid, SHELL_INTEGRATION_LINE + '\n'); }, 500);
+      }
 
       unlistenOutput = await onPtyOutput((data) => {
         if (data.session_id === session?.id) {
@@ -117,26 +159,45 @@
       });
 
       let cwdTimer: ReturnType<typeof setTimeout> | null = null;
-      let inputBuffer = '';
+
+      const scheduleSuggest = () => {
+        if (suggestTimer) clearTimeout(suggestTimer);
+        const partial = typedBuffer;
+        if (partial.trim().length < 2) {
+          onsuggest?.('');
+          return;
+        }
+        suggestTimer = setTimeout(() => onsuggest?.(partial), 900);
+      };
 
       xterm.onData((data) => {
-        // Capture user-entered commands from raw terminal input.
-        // This enables command telemetry for visualization panels.
+        if ((data === '\t' || data === '\x1b[C') && ghost && typedBuffer && ghost.startsWith(typedBuffer) && ghost.length > typedBuffer.length) {
+          const rest = ghost.slice(typedBuffer.length);
+          typedBuffer += rest;
+          if (session) ptyWrite(session.id, rest);
+          onsuggest?.('');
+          return;
+        }
+
         if (data === '\r' || data === '\n') {
-          const cmd = inputBuffer.trim();
+          const cmd = typedBuffer.trim();
           if (cmd) oncommand?.(cmd);
-          inputBuffer = '';
+          typedBuffer = '';
+          onsuggest?.('');
         } else if (data === '\u007f') {
-          // Backspace
-          inputBuffer = inputBuffer.slice(0, -1);
+          typedBuffer = typedBuffer.slice(0, -1);
+          scheduleSuggest();
         } else if (data === '\u0003') {
-          // Ctrl+C
-          inputBuffer = '';
+          typedBuffer = '';
+          onsuggest?.('');
+        } else if (data.startsWith('\x1b')) {
+          typedBuffer = '';
+          onsuggest?.('');
         } else {
-          // Keep printable characters only to avoid escape/control sequences.
           for (const ch of data) {
-            if (ch >= ' ' && ch <= '~') inputBuffer += ch;
+            if (ch >= ' ' && ch <= '~') typedBuffer += ch;
           }
+          scheduleSuggest();
         }
 
         if (session) {
@@ -172,6 +233,7 @@
   });
 
   onDestroy(() => {
+    if (suggestTimer) clearTimeout(suggestTimer);
     if (session) ptyKill(session.id);
     unlistenOutput?.();
     unlistenExit?.();
@@ -180,7 +242,31 @@
   });
 </script>
 
-<div bind:this={container} class="w-full h-full"></div>
+<div style="position:relative;width:100%;height:100%;">
+  <div bind:this={container} class="w-full h-full"></div>
+  {#if searchOpen}
+    <div style="position:absolute;top:8px;right:8px;display:flex;gap:4px;z-index:5;background:var(--color-bg-secondary);border:1px solid var(--color-primary);padding:4px;">
+      <input
+        bind:this={searchInput}
+        bind:value={searchQuery}
+        placeholder="Search"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); runSearch(!e.shiftKey); }
+          e.stopPropagation();
+        }}
+        style="width:180px;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text-bright);font-size:11px;padding:3px 6px;outline:none;"
+      />
+      <button type="button" style="font-size:10px;padding:2px 6px;background:var(--color-primary);color:var(--color-bg-primary);border:none;cursor:pointer;" onclick={() => runSearch(false)}>↑</button>
+      <button type="button" style="font-size:10px;padding:2px 6px;background:var(--color-primary);color:var(--color-bg-primary);border:none;cursor:pointer;" onclick={() => runSearch(true)}>↓</button>
+    </div>
+  {/if}
+  {#if suggestion && typedBuffer && suggestion.startsWith(typedBuffer) && suggestion !== typedBuffer}
+    <div style="position:absolute;left:8px;bottom:8px;max-width:80%;z-index:5;background:var(--color-bg-secondary);border:1px solid var(--color-border);color:var(--color-text);font-size:11px;padding:3px 8px;opacity:0.9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      <span style="opacity:0.45;">{typedBuffer}</span><span style="color:var(--color-text-bright);">{suggestion.slice(typedBuffer.length)}</span>
+      <span style="margin-left:8px;font-size:9px;letter-spacing:1px;color:var(--color-primary);">TAB</span>
+    </div>
+  {/if}
+</div>
 
 <style>
   :global(.xterm) {

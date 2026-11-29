@@ -28,6 +28,24 @@ pub struct PluginState {
     pub plugin_dir: PathBuf,
 }
 
+fn enabled_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("enabled.json")
+}
+
+fn read_enabled(dir: &std::path::Path) -> HashMap<String, bool> {
+    std::fs::read_to_string(enabled_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_enabled(dir: &std::path::Path, plugins: &HashMap<String, PluginInfo>) {
+    let map: HashMap<String, bool> = plugins.iter().map(|(k, v)| (k.clone(), v.enabled)).collect();
+    if let Ok(data) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(enabled_path(dir), data);
+    }
+}
+
 impl PluginState {
     pub fn new() -> Self {
         let plugin_dir = dirs::data_dir()
@@ -60,6 +78,7 @@ pub async fn plugin_toggle(
     if let Some(plugin) = plugins.get_mut(&plugin_id) {
         plugin.enabled = enabled;
     }
+    write_enabled(&state.plugin_dir, &plugins);
     Ok(())
 }
 
@@ -68,6 +87,7 @@ pub async fn plugin_scan(
     state: tauri::State<'_, PluginState>,
 ) -> Result<Vec<PluginInfo>, String> {
     let plugin_dir = state.plugin_dir.clone();
+    let enabled_map = read_enabled(&plugin_dir);
     let mut found = Vec::new();
 
     if let Ok(entries) = std::fs::read_dir(&plugin_dir) {
@@ -78,7 +98,7 @@ pub async fn plugin_scan(
                     if let Ok(manifest) = serde_json::from_str::<PluginManifest>(&content) {
                         let info = PluginInfo {
                             manifest: manifest.clone(),
-                            enabled: true,
+                            enabled: enabled_map.get(&manifest.id).copied().unwrap_or(true),
                             path: entry.path().to_string_lossy().to_string(),
                         };
                         found.push(info.clone());

@@ -57,9 +57,13 @@ pub async fn pty_spawn(
     rows: u16,
     cols: u16,
     shell: Option<String>,
+    cwd: Option<String>,
+    env: Option<HashMap<String, String>>,
 ) -> Result<PtySessionInfo, String> {
     let session_id = Uuid::new_v4().to_string();
-    let shell_path = shell.unwrap_or_else(get_default_shell);
+    let shell_path = shell
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(get_default_shell);
 
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -72,7 +76,22 @@ pub async fn pty_spawn(
         .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
     let mut cmd = CommandBuilder::new(&shell_path);
-    cmd.cwd(dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/")));
+    let cwd_path = cwd
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/")));
+    cmd.cwd(cwd_path);
+
+    if let Some(env) = env {
+        for (key, value) in env {
+            let key_ok = !key.is_empty()
+                && key.len() < 64
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if key_ok && value.len() < 4096 {
+                cmd.env(key, value);
+            }
+        }
+    }
 
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

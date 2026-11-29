@@ -20,6 +20,8 @@
   import Panel from '$lib/components/shared/Panel.svelte';
   import FuzzyFinder from '$lib/components/filesystem/FuzzyFinder.svelte';
   import ThemeEditor from '$lib/components/settings/ThemeEditor.svelte';
+  import CommandPalette from '$lib/components/terminal/CommandPalette.svelte';
+  import RunbookPanel from '$lib/components/terminal/RunbookPanel.svelte';
 
   import { getThemeStore } from '$lib/stores/theme.svelte';
   import { getSettingsStore } from '$lib/stores/settings.svelte';
@@ -31,9 +33,11 @@
   import { getKubernetesStore } from '$lib/stores/kubernetes.svelte';
   import { keybindings } from '$lib/utils/keybindings';
   import { audio } from '$lib/utils/audio';
-  import { getHostname, getOsInfo, getUptime, getHomeDir, ptyWrite } from '$lib/utils/ipc';
+  import { getHostname, getOsInfo, getUptime, getHomeDir, ptyWrite, gitStageFile, gitUnstageFile, gitCommit, gitCheckoutBranch } from '$lib/utils/ipc';
+  import { getCommandSuggestion } from '$lib/utils/ai-chat';
+  import { loadLayout, saveLayout } from '$lib/utils/layout';
 
-  import type { TerminalTab } from '$lib/types';
+  import type { TerminalProfile, TerminalTab } from '$lib/types';
 
   const themeStore = getThemeStore();
   const settingsStore = getSettingsStore();
@@ -54,6 +58,20 @@
   let cmdHistoryRef: CommandHistory;
   let fuzzyOpen = $state(false);
   let themeEditorOpen = $state(false);
+  let searchOpen = $state(false);
+  let paletteOpen = $state(false);
+  let splitPrimaryId = $state<string | null>(null);
+  let splitSecondaryId = $state<string | null>(null);
+  let splitDirection = $state<'horizontal' | 'vertical'>('horizontal');
+  let splitRatio = $state(50);
+  let splitDrag = $state(false);
+  let terminalGrid = $state<HTMLDivElement | undefined>(undefined);
+  let tabCwds = $state<Record<string, string>>({});
+  let suggestion = $state('');
+  let suggestToken = 0;
+  let promptRequest = $state<{ id: number; text: string } | null>(null);
+  let tabExits = $state<Record<string, number>>({});
+  let lastCommand = $state<{ cmd: string; exitCode?: number } | null>(null);
 
   let activeSessionId = $derived(tabSessions[terminalStore.activeTabId] || '');
   let uptimeInterval: ReturnType<typeof setInterval> | null = null;
@@ -71,21 +89,57 @@
     if (uptimeInterval) clearInterval(uptimeInterval);
   });
 
+  function makeTab(title: string, extra: Partial<TerminalTab> = {}): TerminalTab {
+    return {
+      id: crypto.randomUUID?.() || Math.random().toString(36).slice(2),
+      title,
+      sessionId: null,
+      isActive: true,
+      ...extra,
+    };
+  }
+
+  function persistLayout() {
+    const tabs = terminalStore.tabs;
+    const splitIndex = splitSecondaryId ? tabs.findIndex((t) => t.id === splitSecondaryId) : -1;
+    const primaryIndex = splitPrimaryId ? tabs.findIndex((t) => t.id === splitPrimaryId) : -1;
+    saveLayout({
+      tabs: tabs.map((t) => ({
+        title: t.title,
+        cwd: tabCwds[t.id] || t.cwd,
+        profileId: t.profileId,
+        shell: t.shell,
+        startupCommand: t.startupCommand,
+      })),
+      split: splitIndex >= 0 && primaryIndex >= 0
+        ? { direction: splitDirection, primary: primaryIndex, index: splitIndex, ratio: splitRatio }
+        : null,
+    });
+  }
+
   async function initApp() {
+    try { await settingsStore.hydrateSecrets(); } catch { /* keychain unavailable */ }
     try {
       await themeStore.setTheme(settingsStore.current.theme);
     } catch (e) {
       console.error('Theme load error:', e);
     }
 
-    const tabId = crypto.randomUUID?.() || Math.random().toString(36).slice(2);
-    const tab: TerminalTab = {
-      id: tabId,
-      title: 'Terminal 1',
-      sessionId: null,
-      isActive: true,
-    };
-    terminalStore.addTab(tab);
+    const layout = loadLayout();
+    const restored = (layout?.tabs || []).slice(0, 10).map((t) => makeTab(t.title || 'Terminal', {
+      cwd: t.cwd,
+      profileId: t.profileId,
+      shell: t.shell,
+      startupCommand: t.startupCommand,
+    }));
+    const initial = restored.length > 0 ? restored : [makeTab('Terminal 1')];
+    for (const tab of initial) terminalStore.addTab(tab);
+    if (layout?.split && initial[layout.split.primary ?? 0] && initial[layout.split.index]) {
+      splitPrimaryId = initial[layout.split.primary ?? 0].id;
+      splitSecondaryId = initial[layout.split.index].id;
+      splitDirection = layout.split.direction;
+      splitRatio = layout.split.ratio || 50;
+    }
 
     systemStore.startPolling(2000);
 
@@ -137,6 +191,26 @@
       handler: () => { themeEditorOpen = true; },
       description: 'Open theme editor',
     });
+    keybindings.register({
+      key: 'p', ctrl: true, shift: true,
+      handler: () => { paletteOpen = !paletteOpen; },
+      description: 'Command palette',
+    });
+    keybindings.register({
+      key: 'f', ctrl: true, shift: true,
+      handler: () => { searchOpen = !searchOpen; },
+      description: 'Search terminal',
+    });
+    keybindings.register({
+      key: 'd', ctrl: true, shift: true,
+      handler: () => toggleSplit('horizontal'),
+      description: 'Split terminal right',
+    });
+    keybindings.register({
+      key: 'd', ctrl: true, alt: true,
+      handler: () => toggleSplit('vertical'),
+      description: 'Split terminal down',
+    });
 
     uptimeInterval = setInterval(async () => {
       try { systemStore.setUptime(await getUptime()); } catch {}
@@ -144,15 +218,96 @@
   }
 
   function addNewTab() {
-    const idx = terminalStore.tabs.length + 1;
-    const tabId = crypto.randomUUID?.() || Math.random().toString(36).slice(2);
-    const tab: TerminalTab = {
-      id: tabId,
-      title: `Terminal ${idx}`,
-      sessionId: null,
-      isActive: true,
-    };
+    const tab = makeTab(`Terminal ${terminalStore.tabs.length + 1}`);
     terminalStore.addTab(tab);
+    persistLayout();
+  }
+
+  function addProfileTab(profile: TerminalProfile) {
+    const tab = makeTab(profile.name, {
+      profileId: profile.id,
+      shell: profile.shell,
+      cwd: profile.cwd,
+      startupCommand: profile.startupCommand,
+    });
+    if (profile.startupCommand) pendingCommands[tab.id] = profile.startupCommand;
+    terminalStore.addTab(tab);
+    persistLayout();
+  }
+
+  function toggleSplit(direction: 'horizontal' | 'vertical') {
+    if (splitSecondaryId && splitDirection === direction) {
+      splitPrimaryId = null;
+      splitSecondaryId = null;
+      persistLayout();
+      return;
+    }
+    splitDirection = direction;
+    splitPrimaryId = terminalStore.activeTabId || terminalStore.tabs[0]?.id || null;
+    if (!splitSecondaryId || !terminalStore.tabs.some((t) => t.id === splitSecondaryId)) {
+      const tab = makeTab(`Split ${terminalStore.tabs.length + 1}`);
+      terminalStore.addTab(tab);
+      splitSecondaryId = tab.id;
+      if (splitPrimaryId) terminalStore.setActive(splitPrimaryId);
+    }
+    persistLayout();
+  }
+
+  function askAi(text: string) {
+    promptRequest = { id: Date.now(), text };
+  }
+
+  async function handleSuggest(tabId: string, partial: string) {
+    if (tabId !== terminalStore.activeTabId) return;
+    const token = ++suggestToken;
+    suggestion = '';
+    const provider = (settingsStore.current.aiProviders || []).find((p) => p.id === settingsStore.current.activeProviderId);
+    if (!provider || partial.trim().length < 2) return;
+    try {
+      const text = await getCommandSuggestion(partial, provider, {
+        cwd: terminalCwd,
+        os: systemStore.osInfo,
+        recentCommands: commandFeed.slice(0, 8),
+      });
+      if (token !== suggestToken) return;
+      const line = text.trim().split('\n')[0].replace(/^`+|`+$/g, '').trim();
+      if (line.startsWith(partial.trim())) suggestion = line;
+    } catch {
+      if (token === suggestToken) suggestion = '';
+    }
+  }
+
+  function handleExitCode(tabId: string, code: number) {
+    tabExits = { ...tabExits, [tabId]: code };
+    if (tabId === terminalStore.activeTabId && lastCommand && lastCommand.exitCode === undefined) {
+      lastCommand = { ...lastCommand, exitCode: code };
+    }
+  }
+
+  function exportCommandLog() {
+    const lines = [...commandFeed].reverse().map((cmd) => `- \`${cmd.replace(/`/g, '')}\``);
+    const blob = new Blob([`# NEXTERM command log\n\n${lines.join('\n')}\n`], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'nexterm-session.md';
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function onSplitMove(e: MouseEvent) {
+    if (!splitDrag || !terminalGrid) return;
+    const rect = terminalGrid.getBoundingClientRect();
+    const raw = splitDirection === 'horizontal'
+      ? ((e.clientX - rect.left) / rect.width) * 100
+      : ((e.clientY - rect.top) / rect.height) * 100;
+    splitRatio = Math.max(20, Math.min(80, raw));
+  }
+
+  function stopSplitDrag() {
+    if (!splitDrag) return;
+    splitDrag = false;
+    persistLayout();
   }
 
   function addTabWithCommand(title: string, command: string) {
@@ -182,19 +337,27 @@
     terminalStore.removeTab(id);
     delete tabSessions[id];
     delete pendingCommands[id];
+    if (splitSecondaryId === id || splitPrimaryId === id) {
+      splitPrimaryId = null;
+      splitSecondaryId = null;
+    }
+    persistLayout();
   }
 
   let terminalCwd = $state('');
 
-  function handleCwd(path: string) {
-    terminalCwd = path;
-    gitStore.setPath(path);
+  function handleCwd(tabId: string, path: string) {
+    tabCwds = { ...tabCwds, [tabId]: path };
+    if (tabId === terminalStore.activeTabId) {
+      terminalCwd = path;
+      gitStore.setPath(path);
+    }
+    persistLayout();
   }
 
   function runCommand(cmd: string) {
     if (activeSessionId) {
       ptyWrite(activeSessionId, cmd + '\n');
-      cmdHistoryRef?.addToHistory(cmd);
       recordCommand(cmd);
     }
   }
@@ -203,6 +366,8 @@
     const clean = cmd.trim();
     if (!clean) return;
     commandFeed = [clean, ...commandFeed.filter(c => c !== clean)].slice(0, 120);
+    lastCommand = { cmd: clean };
+    cmdHistoryRef?.addToHistory(clean);
   }
 
   async function handleSettingsUpdate(partial: Record<string, any>) {
@@ -233,7 +398,45 @@
   }
 
   let gridCols = $derived(`220px 1fr ${rightCollapsed ? '0px' : '280px'}`);
+
+  function paneStyle(tabId: string): string {
+    const hidden = 'display:none;';
+    const shown = 'min-width:0;min-height:0;overflow:hidden;';
+    if (!splitSecondaryId || !splitPrimaryId) {
+      return tabId === terminalStore.activeTabId ? `grid-column:1;grid-row:1;${shown}` : hidden;
+    }
+    const horizontal = splitDirection === 'horizontal';
+    if (tabId === splitPrimaryId) {
+      return horizontal ? `grid-column:1;grid-row:1;${shown}` : `grid-column:1;grid-row:1;${shown}`;
+    }
+    if (tabId === splitSecondaryId) {
+      return horizontal ? `grid-column:3;grid-row:1;${shown}` : `grid-column:1;grid-row:3;${shown}`;
+    }
+    return hidden;
+  }
+
+  const paletteActions = $derived([
+    { id: 'tab', label: 'New terminal tab', hint: 'Ctrl+Shift+T', run: addNewTab },
+    { id: 'split-h', label: 'Split terminal right', hint: 'Ctrl+Shift+D', run: () => toggleSplit('horizontal') },
+    { id: 'split-v', label: 'Split terminal down', hint: 'Ctrl+Alt+D', run: () => toggleSplit('vertical') },
+    { id: 'unsplit', label: 'Close split', run: () => { splitPrimaryId = null; splitSecondaryId = null; persistLayout(); } },
+    { id: 'search', label: 'Search in terminal', hint: 'Ctrl+Shift+F', run: () => { searchOpen = !searchOpen; } },
+    { id: 'settings', label: 'Open settings', hint: 'Ctrl+,', run: () => { settingsOpen = true; } },
+    { id: 'theme', label: 'Theme editor', hint: 'Ctrl+Shift+E', run: () => { themeEditorOpen = true; } },
+    { id: 'files', label: 'Fuzzy file finder', hint: 'Ctrl+P', run: () => { fuzzyOpen = true; } },
+    { id: 'export', label: 'Export command log', run: exportCommandLog },
+    { id: 'analyze', label: 'Analyze last failed command', run: () => {
+      if (lastCommand && lastCommand.exitCode) askAi(`The command failed with exit code ${lastCommand.exitCode}.\nCommand: ${lastCommand.cmd}\nWorking directory: ${terminalCwd}\nExplain the cause and suggest a safe fix. Put commands in bash blocks.`);
+    }},
+    ...['system', 'docker', 'kubernetes', 'git', 'ssh', 'runbooks', 'plugins'].map((panel) => ({
+      id: `panel-${panel}`,
+      label: `Open ${panel} panel`,
+      run: () => { rightCollapsed = false; handlePanelChange(panel); },
+    })),
+  ]);
 </script>
+
+<svelte:window onmousemove={onSplitMove} onmouseup={stopSplitDrag} />
 
 <UpdateBanner />
 
@@ -265,25 +468,61 @@
     <TerminalTabs
       tabs={terminalStore.tabs}
       activeTabId={terminalStore.activeTabId}
-      onselect={(id) => terminalStore.setActive(id)}
+      exits={tabExits}
+      profiles={settingsStore.current.terminalProfiles || []}
+      onselect={(id) => { terminalStore.setActive(id); suggestion = ''; if (tabCwds[id]) { terminalCwd = tabCwds[id]; gitStore.setPath(tabCwds[id]); } }}
       onclose={closeTab}
       onadd={addNewTab}
-      onrename={(id, title) => terminalStore.updateTitle(id, title)}
+      onaddprofile={addProfileTab}
+      onrename={(id, title) => { terminalStore.updateTitle(id, title); persistLayout(); }}
     />
-    <div style="flex:1;position:relative;overflow:hidden;">
+    {#if lastCommand}
+      <div style="display:flex;align-items:center;gap:8px;height:22px;padding:0 8px;border-bottom:1px solid var(--color-border);font-size:10px;">
+        <span style="opacity:0.45;letter-spacing:1px;">LAST</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-bright);">{lastCommand.cmd}</span>
+        {#if lastCommand.exitCode !== undefined}
+          <span style="color:{lastCommand.exitCode === 0 ? 'var(--color-success)' : 'var(--color-error)'};">{lastCommand.exitCode}</span>
+        {/if}
+        {#if lastCommand.exitCode}
+          <button type="button" style="font-size:9px;padding:1px 6px;background:var(--color-error);color:#fff;border:none;cursor:pointer;" onclick={() => askAi(`The command failed with exit code ${lastCommand?.exitCode}.\nCommand: ${lastCommand?.cmd}\nWorking directory: ${terminalCwd}\nExplain the cause and suggest a safe fix. Put commands in bash blocks.`)}>AI ANALYZE</button>
+        {/if}
+      </div>
+    {/if}
+    <div
+      bind:this={terminalGrid}
+      style="flex:1;display:grid;min-height:0;{splitSecondaryId
+        ? (splitDirection === 'horizontal'
+          ? `grid-template-columns:${splitRatio}fr 4px ${100 - splitRatio}fr;grid-template-rows:1fr;`
+          : `grid-template-rows:${splitRatio}fr 4px ${100 - splitRatio}fr;grid-template-columns:1fr;`)
+        : 'grid-template-columns:1fr;grid-template-rows:1fr;'}"
+    >
       {#each terminalStore.tabs as tab (tab.id)}
-        <div
-          style="position:absolute;inset:0;{tab.id !== terminalStore.activeTabId ? 'display:none;' : ''}"
-        >
+        <div style={paneStyle(tab.id)}>
           <Terminal
             theme={themeStore.current}
             fontSize={settingsStore.current.fontSize}
+            shell={tab.shell || settingsStore.current.shell}
+            initialCwd={tab.cwd || ''}
+            shellIntegration={settingsStore.current.shellIntegration === true}
+            suggestion={tab.id === terminalStore.activeTabId ? suggestion : ''}
+            searchOpen={searchOpen && tab.id === terminalStore.activeTabId}
             onsession={(sid) => handleSession(tab.id, sid)}
-            oncwd={handleCwd}
+            oncwd={(path) => handleCwd(tab.id, path)}
             oncommand={recordCommand}
+            onsuggest={(partial) => handleSuggest(tab.id, partial)}
+            onexitcode={(code) => handleExitCode(tab.id, code)}
           />
         </div>
       {/each}
+      {#if splitSecondaryId}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          role="separator"
+          tabindex="-1"
+          style="background:var(--color-border);cursor:{splitDirection === 'horizontal' ? 'col-resize' : 'row-resize'};{splitDirection === 'horizontal' ? 'grid-column:2;grid-row:1;' : 'grid-column:1;grid-row:2;'}"
+          onmousedown={() => splitDrag = true}
+        ></div>
+      {/if}
     </div>
     <AIAssistant
       provider={settingsStore.current.aiProvider}
@@ -298,6 +537,8 @@
       osInfo={systemStore.osInfo}
       recentCommands={commandFeed.slice(0, 15)}
       oncommand={runCommand}
+      promptRequest={promptRequest}
+      onpromptconsumed={() => promptRequest = null}
       onchangeprovider={(id) => settingsStore.update({ activeProviderId: id })}
       onchangemodel={(providerId, newModel) => {
         const provs = [...(settingsStore.current.aiProviders || [])];
@@ -367,6 +608,7 @@
             dockerStore.refreshImages();
           }}
           onexec={(name, id) => addTabWithCommand(`🐳 ${name}`, `docker exec -it ${id} /bin/sh`)}
+          onask={askAi}
         />
       {:else if activePanel === 'kubernetes'}
         <KubernetesPanel
@@ -399,6 +641,11 @@
           onaddcluster={(profile) => { k8sStore.addCluster(profile); k8sStore.activateCluster(profile.id); }}
           onremovecluster={(id) => k8sStore.removeCluster(id)}
           onactivatecluster={(id) => k8sStore.activateCluster(id)}
+          onask={askAi}
+          onportforward={(ns, pod, ports) => {
+            const kc = k8sStore.kubeconfig ? `--kubeconfig=${k8sStore.kubeconfig} ` : '';
+            addTabWithCommand(`⇄ ${pod}`, `kubectl ${kc}port-forward -n ${ns} pod/${pod} ${ports}`);
+          }}
         />
       {:else if activePanel === 'git'}
         <GitPanel
@@ -411,6 +658,11 @@
           onrefresh={() => gitStore.refresh()}
           onpathchange={(path) => gitStore.setPath(path)}
           onloaddiff={(staged) => gitStore.loadDiff(staged)}
+          onstage={async (file) => { await gitStageFile(gitStore.currentPath, file); gitStore.refresh(); }}
+          onunstage={async (file) => { await gitUnstageFile(gitStore.currentPath, file); gitStore.refresh(); }}
+          oncommit={async (message) => { await gitCommit(gitStore.currentPath, message); gitStore.refresh(); }}
+          oncheckout={async (branch) => { await gitCheckoutBranch(gitStore.currentPath, branch); gitStore.refresh(); }}
+          onask={askAi}
         />
       {:else if activePanel === 'ssh'}
         <SSHManager
@@ -424,9 +676,17 @@
             }
             addTabWithCommand(`⇋ ${p.name}`, cmd);
           }}
+          onbroadcast={(cmd) => {
+            for (const sid of Object.values(tabSessions)) ptyWrite(sid, cmd + '\n');
+          }}
         />
+      {:else if activePanel === 'runbooks'}
+        <RunbookPanel oncommand={runCommand} />
       {:else if activePanel === 'plugins'}
-        <PluginManager />
+        <PluginManager
+          mcpCommand={settingsStore.current.mcpCommand || ''}
+          onmcpchange={(command) => settingsStore.update({ mcpCommand: command })}
+        />
       {/if}
     </div>
   {/if}
@@ -449,6 +709,8 @@
   settings={settingsStore.current}
   onupdate={handleSettingsUpdate}
 />
+
+<CommandPalette bind:open={paletteOpen} actions={paletteActions} />
 
 <FuzzyFinder
   bind:open={fuzzyOpen}

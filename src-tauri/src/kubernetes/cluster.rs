@@ -491,6 +491,47 @@ pub fn k8s_get_contexts_for_kubeconfig(
     k8s_get_contexts(Some(kubeconfig_path))
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct K8sEvent {
+    pub reason: String,
+    pub message: String,
+    pub level: String,
+    pub involved: String,
+    pub age: String,
+}
+
+#[tauri::command]
+pub fn k8s_get_events(namespace: String, kubeconfig: Option<String>) -> Result<Vec<K8sEvent>, String> {
+    let kc = kubeconfig.unwrap_or_default();
+    let ns_arg = if namespace.is_empty() {
+        "--all-namespaces".to_string()
+    } else {
+        format!("-n={}", namespace)
+    };
+    let output = run_kubectl(&kc, &["get", "events", &ns_arg, "-o", "json"])?;
+    let json: serde_json::Value =
+        serde_json::from_str(&output).map_err(|e| format!("JSON parse error: {e}"))?;
+    let items = json["items"].as_array().ok_or("No items")?;
+    let mut events = Vec::new();
+    for item in items.iter().rev().take(40) {
+        let involved = &item["involvedObject"];
+        let kind = involved["kind"].as_str().unwrap_or("");
+        let name = involved["name"].as_str().unwrap_or("");
+        let stamp = item["lastTimestamp"]
+            .as_str()
+            .or_else(|| item["metadata"]["creationTimestamp"].as_str())
+            .unwrap_or("");
+        events.push(K8sEvent {
+            reason: item["reason"].as_str().unwrap_or("").to_string(),
+            message: item["message"].as_str().unwrap_or("").to_string(),
+            level: item["type"].as_str().unwrap_or("").to_string(),
+            involved: format!("{kind}/{name}"),
+            age: format_age(stamp),
+        });
+    }
+    Ok(events)
+}
+
 fn format_age(timestamp: &str) -> String {
     if timestamp.is_empty() {
         return "Unknown".to_string();

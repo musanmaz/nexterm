@@ -22,6 +22,7 @@ import type {
   K8sDeployment,
   K8sService,
   K8sNamespace,
+  K8sEvent,
 } from '$lib/types';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
@@ -42,8 +43,19 @@ async function listen<T>(event: string, handler: (ev: { payload: T }) => void): 
 }
 
 // PTY Commands
-export const ptySpawn = (rows: number, cols: number, shell?: string) =>
-  invoke<PtySessionInfo>('pty_spawn', { rows, cols, shell });
+export const ptySpawn = (
+  rows: number,
+  cols: number,
+  shell?: string,
+  cwd?: string,
+  env?: Record<string, string>,
+) => invoke<PtySessionInfo>('pty_spawn', {
+  rows,
+  cols,
+  shell: shell || null,
+  cwd: cwd || null,
+  env: env || null,
+});
 
 export const ptyWrite = (sessionId: string, data: string) =>
   invoke<void>('pty_write', { sessionId, data });
@@ -95,6 +107,7 @@ export const dockerContainerLogs = (containerId: string, tail?: string) =>
 export const dockerListImages = () => invoke<ImageInfo[]>('docker_list_images');
 export const dockerRemoveImage = (imageId: string, force: boolean) =>
   invoke<void>('docker_remove_image', { imageId, force });
+export const dockerPrune = () => invoke<string>('docker_prune');
 
 // Git Commands
 export const gitGetBranches = (path: string) =>
@@ -105,6 +118,14 @@ export const gitGetStatus = (path: string) =>
   invoke<GitStatus>('git_get_status', { path });
 export const gitGetDiff = (path: string, staged: boolean) =>
   invoke<FileDiff[]>('git_get_diff', { path, staged });
+export const gitStageFile = (path: string, file: string) =>
+  invoke<void>('git_stage_file', { path, file });
+export const gitUnstageFile = (path: string, file: string) =>
+  invoke<void>('git_unstage_file', { path, file });
+export const gitCommit = (path: string, message: string) =>
+  invoke<string>('git_commit', { path, message });
+export const gitCheckoutBranch = (path: string, branch: string) =>
+  invoke<void>('git_checkout_branch', { path, branch });
 
 // SSH Commands
 export const sshSaveProfile = (profile: SSHProfile) =>
@@ -112,6 +133,7 @@ export const sshSaveProfile = (profile: SSHProfile) =>
 export const sshGetProfiles = () => invoke<SSHProfile[]>('ssh_get_profiles');
 export const sshDeleteProfile = (profileId: string) =>
   invoke<void>('ssh_delete_profile', { profileId });
+export const sshImportConfig = () => invoke<SSHProfile[]>('ssh_import_config');
 
 // Plugin Commands
 export const pluginList = () => invoke<PluginInfo[]>('plugin_list');
@@ -157,6 +179,17 @@ export const k8sOcLogin = (apiUrl: string, username: string, password: string, i
 export const k8sOcIsAvailable = () => invoke<boolean>('k8s_oc_is_available');
 export const k8sGetContextsForKubeconfig = (kubeconfigPath: string) =>
   invoke<K8sContext[]>('k8s_get_contexts_for_kubeconfig', { kubeconfigPath });
+export const k8sGetEvents = (namespace: string, kubeconfig?: string) =>
+  invoke<K8sEvent[]>('k8s_get_events', { namespace, kubeconfig: kubeconfig || null });
+
+export const secretSet = (account: string, secret: string) =>
+  invoke<void>('secret_set', { account, secret });
+export const secretGet = (account: string) =>
+  invoke<string>('secret_get', { account });
+export const secretDelete = (account: string) =>
+  invoke<void>('secret_delete', { account });
+export const mcpListTools = (command: string) =>
+  invoke<string[]>('mcp_list_tools', { command });
 
 // Updater Commands
 export const downloadUpdate = (url: string, filename: string) =>

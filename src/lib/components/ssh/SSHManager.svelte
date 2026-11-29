@@ -2,13 +2,18 @@
   import ConnectionList from './ConnectionList.svelte';
   import Modal from '$lib/components/shared/Modal.svelte';
   import type { SSHProfile } from '$lib/types';
+  import { sshImportConfig } from '$lib/utils/ipc';
 
-  let { profiles = [], onsave, ondelete, onconnect }: {
+  let { profiles = [], onsave, ondelete, onconnect, onbroadcast }: {
     profiles?: SSHProfile[];
     onsave?: (profile: SSHProfile) => void;
     ondelete?: (id: string) => void;
     onconnect?: (profile: SSHProfile) => void;
+    onbroadcast?: (command: string) => void;
   } = $props();
+
+  let importMsg = $state('');
+  let broadcast = $state('');
 
   let showForm = $state(false);
   let editId = $state('');
@@ -52,6 +57,21 @@
     showForm = false;
   }
 
+  async function importConfig() {
+    importMsg = '';
+    try {
+      const found = await sshImportConfig();
+      let added = 0;
+      for (const profile of found) {
+        const exists = profiles.some((p) => p.host === profile.host && p.username === profile.username && p.port === profile.port);
+        if (!exists) { onsave?.(profile); added += 1; }
+      }
+      importMsg = `Imported ${added} of ${found.length}`;
+    } catch (e) {
+      importMsg = String(e);
+    }
+  }
+
   const inputStyle = 'width:100%;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text);font-size:12px;padding:6px 8px;font-family:inherit;outline:none;box-sizing:border-box;';
   const labelStyle = 'display:block;font-size:10px;color:var(--color-text);letter-spacing:2px;margin-bottom:4px;';
 </script>
@@ -59,11 +79,21 @@
 <div style="height:100%;display:flex;flex-direction:column;">
   <div style="display:flex;align-items:center;justify-content:space-between;padding:8px;border-bottom:1px solid var(--color-border);">
     <span style="font-size:10px;letter-spacing:2px;color:var(--color-text);">SSH CONNECTIONS</span>
-    <button
-      type="button"
-      style="padding:4px 10px;font-size:10px;background:var(--color-primary);color:var(--color-bg-primary);border:none;cursor:pointer;letter-spacing:1px;"
-      onclick={openNew}
-    >+ NEW</button>
+    <div style="display:flex;gap:4px;">
+      <button type="button" style="padding:4px 8px;font-size:9px;background:transparent;color:var(--color-text);border:1px solid var(--color-border);cursor:pointer;" onclick={importConfig}>IMPORT</button>
+      <button
+        type="button"
+        style="padding:4px 10px;font-size:10px;background:var(--color-primary);color:var(--color-bg-primary);border:none;cursor:pointer;letter-spacing:1px;"
+        onclick={openNew}
+      >+ NEW</button>
+    </div>
+  </div>
+  {#if importMsg}
+    <div style="padding:4px 8px;font-size:9px;color:var(--color-text);border-bottom:1px solid var(--color-border);">{importMsg}</div>
+  {/if}
+  <div style="display:flex;gap:4px;padding:6px 8px;border-bottom:1px solid var(--color-border);">
+    <input bind:value={broadcast} placeholder="Broadcast to open tabs" style="flex:1;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text);font-size:10px;padding:4px;outline:none;" />
+    <button type="button" style="font-size:9px;padding:4px 6px;background:var(--color-accent);color:#fff;border:none;cursor:pointer;" onclick={() => { if (broadcast.trim()) { onbroadcast?.(broadcast.trim()); broadcast = ''; } }}>SEND</button>
   </div>
   <div style="flex:1;overflow-y:auto;">
     <ConnectionList {profiles} {onconnect} {ondelete} onedit={edit} />

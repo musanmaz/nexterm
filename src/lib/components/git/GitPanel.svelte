@@ -5,7 +5,7 @@
   import Panel from '$lib/components/shared/Panel.svelte';
   import type { GitBranch, GitCommit, GitStatus, FileDiff } from '$lib/types';
 
-  let { branches = [], commits = [], status = null, diffs = [], isRepo = false, currentPath = '', onrefresh, onpathchange, onloaddiff }: {
+  let { branches = [], commits = [], status = null, diffs = [], isRepo = false, currentPath = '', onrefresh, onpathchange, onloaddiff, onstage, onunstage, oncommit, oncheckout, onask }: {
     branches?: GitBranch[];
     commits?: GitCommit[];
     status?: GitStatus | null;
@@ -15,9 +15,15 @@
     onrefresh?: () => void;
     onpathchange?: (path: string) => void;
     onloaddiff?: (staged: boolean) => void;
+    onstage?: (file: string) => void;
+    onunstage?: (file: string) => void;
+    oncommit?: (message: string) => void;
+    oncheckout?: (branch: string) => void;
+    onask?: (prompt: string) => void;
   } = $props();
 
   let activeTab = $state<'status' | 'log' | 'branches' | 'diff'>('status');
+  let commitMessage = $state('');
   let diffStaged = $state(false);
   let pathInput = $state('');
 
@@ -100,8 +106,15 @@
             <div>
               <div style="font-size:10px;color:var(--color-success);margin-bottom:4px;letter-spacing:1px;">STAGED ({status.staged.length})</div>
               {#each status.staged as file}
-                <div style="font-size:10px;color:var(--color-text);padding-left:8px;">+ {file}</div>
+                <div style="display:flex;justify-content:space-between;gap:6px;font-size:10px;color:var(--color-text);padding-left:8px;">
+                  <span>+ {file}</span>
+                  <button type="button" style="font-size:8px;border:none;background:transparent;color:var(--color-text);cursor:pointer;" onclick={() => onunstage?.(file)}>UNSTAGE</button>
+                </div>
               {/each}
+              <div style="display:flex;gap:4px;margin-top:6px;">
+                <input bind:value={commitMessage} placeholder="Commit message" style="flex:1;background:var(--color-bg-primary);border:1px solid var(--color-border);color:var(--color-text);font-size:10px;padding:4px;outline:none;" />
+                <button type="button" style="font-size:9px;padding:4px 6px;background:var(--color-success);color:#000;border:none;cursor:pointer;" onclick={() => { if (commitMessage.trim()) { oncommit?.(commitMessage.trim()); commitMessage = ''; } }}>COMMIT</button>
+              </div>
             </div>
           {/if}
 
@@ -109,7 +122,10 @@
             <div>
               <div style="font-size:10px;color:var(--color-warning);margin-bottom:4px;letter-spacing:1px;">MODIFIED ({status.unstaged.length})</div>
               {#each status.unstaged as file}
-                <div style="font-size:10px;color:var(--color-text);padding-left:8px;">~ {file}</div>
+                <div style="display:flex;justify-content:space-between;gap:6px;font-size:10px;color:var(--color-text);padding-left:8px;">
+                  <span>~ {file}</span>
+                  <button type="button" style="font-size:8px;border:none;background:transparent;color:var(--color-primary);cursor:pointer;" onclick={() => onstage?.(file)}>STAGE</button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -118,7 +134,10 @@
             <div>
               <div style="font-size:10px;color:var(--color-text);opacity:0.6;margin-bottom:4px;letter-spacing:1px;">UNTRACKED ({status.untracked.length})</div>
               {#each status.untracked as file}
-                <div style="font-size:10px;color:var(--color-text);opacity:0.5;padding-left:8px;">? {file}</div>
+                <div style="display:flex;justify-content:space-between;gap:6px;font-size:10px;color:var(--color-text);opacity:0.7;padding-left:8px;">
+                  <span>? {file}</span>
+                  <button type="button" style="font-size:8px;border:none;background:transparent;color:var(--color-primary);cursor:pointer;" onclick={() => onstage?.(file)}>STAGE</button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -126,6 +145,7 @@
           {#if status.staged.length === 0 && status.unstaged.length === 0 && status.untracked.length === 0}
             <div style="font-size:10px;color:var(--color-success);">Working tree clean</div>
           {/if}
+          <button type="button" style="align-self:flex-start;font-size:9px;padding:4px 8px;background:transparent;color:var(--color-primary);border:1px solid var(--color-border);cursor:pointer;" onclick={() => onask?.(`Explain the git status of ${currentPath}. Branch ${status.branch}. Staged: ${status.staged.join(', ') || 'none'}. Modified: ${status.unstaged.join(', ') || 'none'}. Suggest a commit message if there is anything to commit.`)}>ASK AI</button>
         </div>
       {:else if activeTab === 'log'}
         <BranchGraph {commits} />
@@ -142,6 +162,8 @@
               {/if}
               {#if branch.is_head}
                 <span style="font-size:9px;color:var(--color-primary);">HEAD</span>
+              {:else if !branch.is_remote}
+                <button type="button" style="font-size:8px;padding:2px 6px;background:transparent;color:var(--color-primary);border:1px solid var(--color-border);cursor:pointer;" onclick={() => oncheckout?.(branch.name)}>CHECKOUT</button>
               {/if}
             </div>
           {/each}

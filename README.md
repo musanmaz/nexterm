@@ -245,6 +245,12 @@ nexterm/
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+Shift+T` | New terminal tab |
+| `Ctrl+Shift+D` | Split terminal right |
+| `Ctrl+Alt+D` | Split terminal down |
+| `Ctrl+Shift+F` | Search the active terminal |
+| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+P` | Fuzzy file finder |
+| `Ctrl+Shift+E` | Theme editor |
 | `Ctrl+,` | Open settings |
 | Double-click tab | Rename terminal tab |
 

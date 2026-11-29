@@ -8,6 +8,8 @@ mod ai;
 mod kubernetes;
 mod updater;
 mod state;
+mod secrets;
+mod mcp;
 
 use pty::PtyManager;
 use system::cpu::SystemMonitor;
@@ -56,15 +58,21 @@ pub fn run() {
             docker::docker_container_logs,
             docker::docker_list_images,
             docker::docker_remove_image,
+            docker::docker_prune,
             // Git commands
             git::git_get_branches,
             git::git_get_log,
             git::git_get_status,
             git::git_get_diff,
+            git::git_stage_file,
+            git::git_unstage_file,
+            git::git_commit,
+            git::git_checkout_branch,
             // SSH commands
             ssh::ssh_save_profile,
             ssh::ssh_get_profiles,
             ssh::ssh_delete_profile,
+            ssh::ssh_import_config,
             // Plugin commands
             plugins::plugin_list,
             plugins::plugin_toggle,
@@ -88,6 +96,13 @@ pub fn run() {
             kubernetes::k8s_oc_login,
             kubernetes::k8s_oc_is_available,
             kubernetes::k8s_get_contexts_for_kubeconfig,
+            kubernetes::k8s_get_events,
+            // Secrets
+            secrets::secret_set,
+            secrets::secret_get,
+            secrets::secret_delete,
+            // MCP
+            mcp::mcp_list_tools,
             // Updater commands
             updater::download_update,
             updater::install_and_restart,

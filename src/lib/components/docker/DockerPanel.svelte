@@ -1,14 +1,15 @@
 <script lang="ts">
   import ContainerList from './ContainerList.svelte';
   import type { ContainerInfo, ImageInfo } from '$lib/types';
-  import { dockerStartContainer, dockerStopContainer, dockerRestartContainer, dockerRemoveContainer, dockerRemoveImage, dockerContainerLogs } from '$lib/utils/ipc';
+  import { dockerStartContainer, dockerStopContainer, dockerRestartContainer, dockerRemoveContainer, dockerRemoveImage, dockerContainerLogs, dockerPrune } from '$lib/utils/ipc';
 
-  let { containers = [], images = [], available = false, onrefresh, onexec }: {
+  let { containers = [], images = [], available = false, onrefresh, onexec, onask }: {
     containers?: ContainerInfo[];
     images?: ImageInfo[];
     available?: boolean;
     onrefresh?: () => void;
     onexec?: (name: string, containerId: string) => void;
+    onask?: (prompt: string) => void;
   } = $props();
 
   let activeTab = $state<'containers' | 'images' | 'logs'>('containers');
@@ -86,6 +87,12 @@
         >{label}</button>
       {/each}
       <div style="flex:1;"></div>
+      <button type="button" style="padding:4px 8px;font-size:9px;color:var(--color-warning);background:transparent;border:1px solid var(--color-border);cursor:pointer;" onclick={async () => {
+        if (!confirm('Remove stopped containers and dangling images?')) return;
+        try { actionMsg = await dockerPrune(); onrefresh?.(); }
+        catch (e) { actionMsg = `Error: ${e}`; }
+      }}>PRUNE</button>
+      <button type="button" style="padding:4px 8px;font-size:9px;color:var(--color-primary);background:transparent;border:1px solid var(--color-border);cursor:pointer;" onclick={() => onask?.(`These are my Docker containers:\n${containers.map(c => `- ${c.name} (${c.state}) image ${c.image}`).join('\n')}\nWhat should I look at?`)}>ASK AI</button>
       <button
         type="button"
         style="padding:4px 8px;font-size:10px;color:var(--color-text);background:transparent;border:1px solid var(--color-border);cursor:pointer;"

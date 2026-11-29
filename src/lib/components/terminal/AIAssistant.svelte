@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { sendChatWithProvider, sendChatMessage, type AIChatConfig, type AIContext } from '$lib/utils/ai-chat';
+  import { streamChatWithProvider, streamChatMessage, type AIChatConfig, type AIContext } from '$lib/utils/ai-chat';
+  import { isDangerousCommand } from '$lib/utils/shell-integration';
   import type { ChatMessage, AIProvider, ChatSession, ChatMode } from '$lib/types';
 
   let { provider = 'ollama', model = 'llama3', apiKey = '',
         litellmBaseUrl = 'http://localhost:4000', litellmApiKey = '', litellmModel = 'gpt-4',
         providers = [], activeProviderId = '',
         cwd = '', osInfo = '', recentCommands = [],
-        oncommand, onchangeprovider, onchangemodel }: {
+        oncommand, onchangeprovider, onchangemodel, promptRequest = null, onpromptconsumed }: {
     provider?: string;
     model?: string;
     apiKey?: string;
@@ -21,6 +22,8 @@
     oncommand?: (cmd: string) => void;
     onchangeprovider?: (id: string) => void;
     onchangemodel?: (providerId: string, model: string) => void;
+    promptRequest?: { id: number; text: string } | null;
+    onpromptconsumed?: () => void;
   } = $props();
 
   const aiContext = $derived<AIContext>({ cwd, os: osInfo, recentCommands });
@@ -41,6 +44,8 @@
   let showSessionList = $state(false);
   let showModelPicker = $state(false);
   let scrollContainer = $state<HTMLDivElement | undefined>(undefined);
+  let pendingRun = $state<string | null>(null);
+  let seenPromptId = 0;
 
   const activeProvider = $derived(providers.find(p => p.id === activeProviderId));
   const activeSession = $derived(sessions.find(s => s.id === activeSessionId));
@@ -135,27 +140,63 @@
     loading = true;
     scrollToBottom();
 
+    const replyStamp = userMsg.timestamp + 1;
+    sessions = sessions.map(s => s.id === activeSessionId
+      ? { ...s, messages: [...s.messages, { role: 'assistant', content: '', timestamp: replyStamp }] }
+      : s
+    );
     try {
-      let reply: string;
-      const msgs = sessions.find(s => s.id === activeSessionId)!.messages;
+      const msgs = sessions.find(s => s.id === activeSessionId)!.messages.filter(m => m.timestamp !== replyStamp);
       const mode = activeSession.mode;
+      const sid = activeSessionId;
+      const onDelta = (chunk: string) => {
+        sessions = sessions.map(s => s.id === sid ? {
+          ...s,
+          messages: s.messages.map(m => m.timestamp === replyStamp ? { ...m, content: m.content + chunk } : m),
+        } : s);
+        scrollToBottom();
+      };
       if (activeProvider) {
-        reply = await sendChatWithProvider(msgs, activeProvider, mode, aiContext);
+        await streamChatWithProvider(msgs, activeProvider, mode, aiContext, onDelta);
       } else {
         const config: AIChatConfig = { provider, model, apiKey, litellmBaseUrl, litellmApiKey, litellmModel };
-        reply = await sendChatMessage(msgs, config, mode, aiContext);
+        await streamChatMessage(msgs, config, mode, aiContext, onDelta);
       }
-      const assistantMsg: ChatMessage = { role: 'assistant', content: reply, timestamp: Date.now() };
-      sessions = sessions.map(s => s.id === activeSessionId ? { ...s, messages: [...s.messages, assistantMsg] } : s);
     } catch (e) {
-      const errMsg: ChatMessage = { role: 'assistant', content: `⚠ Error: ${e}`, timestamp: Date.now() };
-      sessions = sessions.map(s => s.id === activeSessionId ? { ...s, messages: [...s.messages, errMsg] } : s);
+      sessions = sessions.map(s => s.id === activeSessionId ? {
+        ...s,
+        messages: s.messages.map(m => m.timestamp === replyStamp ? { ...m, content: m.content || `⚠ Error: ${e}` } : m),
+      } : s);
     } finally {
       loading = false;
       scrollToBottom();
       saveSessions();
     }
   }
+
+  function requestRun(cmd: string) {
+    if (currentMode === 'agent' || isDangerousCommand(cmd)) {
+      pendingRun = cmd;
+      expanded = true;
+      return;
+    }
+    oncommand?.(cmd);
+  }
+
+  function confirmRun() {
+    if (pendingRun) oncommand?.(pendingRun);
+    pendingRun = null;
+  }
+
+  $effect(() => {
+    const req = promptRequest;
+    if (!req || req.id === seenPromptId) return;
+    seenPromptId = req.id;
+    input = req.text;
+    expanded = true;
+    onpromptconsumed?.();
+    send();
+  });
 
   function handleKey(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -345,7 +386,7 @@
           <div style="font-size:11px;color:var(--color-text);">{modeInfo.desc}</div>
           <div style="font-size:8px;color:var(--color-text);margin-top:6px;opacity:0.6;">
             {#if currentMode === 'plan'}Ask me to create a plan for a project or task
-            {:else if currentMode === 'agent'}Describe the task and I will prepare actionable commands
+            {:else if currentMode === 'agent'}Describe the task. Every command asks for confirmation before it runs
             {:else if currentMode === 'ask'}Ask a technical question for a detailed explanation
             {:else}Ask about commands, errors, and system administration
             {/if}
@@ -367,7 +408,7 @@
               {#if extractCommands(msg.content).length > 0}
                 <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px;">
                   {#each extractCommands(msg.content) as cmd}
-                    <button type="button" style="padding:3px 8px;font-size:9px;background:var(--color-success);color:#000;border:none;cursor:pointer;letter-spacing:1px;border-radius:2px;" onclick={() => oncommand?.(cmd)} title="Run: {cmd}">▶ RUN</button>
+                    <button type="button" style="padding:3px 8px;font-size:9px;background:{isDangerousCommand(cmd) ? 'var(--color-error)' : 'var(--color-success)'};color:{isDangerousCommand(cmd) ? '#fff' : '#000'};border:none;cursor:pointer;letter-spacing:1px;border-radius:2px;" onclick={() => requestRun(cmd)} title={cmd}>{isDangerousCommand(cmd) ? '⚠ CONFIRM' : '▶ RUN'}</button>
                   {/each}
                 </div>
               {/if}
@@ -379,7 +420,7 @@
         </div>
       {/each}
 
-      {#if loading}
+      {#if loading && !messages[messages.length - 1]?.content}
         <div style="display:flex;align-items:flex-start;">
           <div style="padding:8px 12px;background:var(--color-bg-primary);border:1px solid var(--color-border);border-radius:4px;font-size:11px;color:{modeInfo.color};">
             <span class="typing-dots">●●●</span>
@@ -387,6 +428,19 @@
         </div>
       {/if}
     </div>
+
+    {#if pendingRun}
+      <div style="margin:0 10px 6px;padding:8px;border:1px solid {isDangerousCommand(pendingRun) ? 'var(--color-error)' : 'var(--color-warning)'};background:var(--color-bg-primary);">
+        <div style="font-size:9px;letter-spacing:1px;color:{isDangerousCommand(pendingRun) ? 'var(--color-error)' : 'var(--color-warning)'};margin-bottom:4px;">
+          {isDangerousCommand(pendingRun) ? 'DESTRUCTIVE COMMAND — CONFIRM' : 'AGENT CONFIRMATION'}
+        </div>
+        <div style="font-size:11px;font-family:var(--font-mono);color:var(--color-text-bright);word-break:break-all;">{pendingRun}</div>
+        <div style="display:flex;gap:6px;margin-top:6px;">
+          <button type="button" style="padding:3px 10px;font-size:10px;background:var(--color-success);color:#000;border:none;cursor:pointer;" onclick={confirmRun}>RUN</button>
+          <button type="button" style="padding:3px 10px;font-size:10px;background:transparent;color:var(--color-text);border:1px solid var(--color-border);cursor:pointer;" onclick={() => pendingRun = null}>CANCEL</button>
+        </div>
+      </div>
+    {/if}
 
     <!-- Input -->
     <div style="display:flex;gap:4px;padding:6px 10px;border-top:1px solid var(--color-border);align-items:center;">

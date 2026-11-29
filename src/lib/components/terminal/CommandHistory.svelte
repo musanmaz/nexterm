@@ -33,6 +33,17 @@
     { name: 'Tar compress', cmd: 'tar -czf archive.tar.gz .' },
   ]);
 
+  function exportLog() {
+    const lines = history.map((cmd) => `- \`${cmd.replace(/`/g, '')}\``);
+    const blob = new Blob([`# NEXTERM command log\n\n${lines.join('\n')}\n`], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'nexterm-commands.md';
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   export function addToHistory(cmd: string) {
     if (!cmd.trim()) return;
     const prev = untrack(() => history);
@@ -93,15 +104,18 @@
 
     {:else if activeTab === 'history'}
       <div style="display:flex;flex-direction:column;gap:4px;height:100%;">
+        <div style="display:flex;gap:4px;">
         <input
           type="text"
           bind:value={filter}
           placeholder="Filter commands..."
           style="
-            width:100%;background:var(--color-bg-primary);border:1px solid var(--color-border);
+            flex:1;background:var(--color-bg-primary);border:1px solid var(--color-border);
             color:var(--color-text);font-size:10px;padding:3px 8px;font-family:var(--font-mono);outline:none;
           "
         />
+        <button type="button" style="font-size:9px;padding:3px 8px;background:transparent;color:var(--color-text);border:1px solid var(--color-border);cursor:pointer;" onclick={exportLog}>EXPORT</button>
+        </div>
         <div style="flex:1;overflow-y:auto;">
           {#if filteredHistory.length === 0}
             <div style="text-align:center;font-size:10px;color:var(--color-text);opacity:0.4;padding:16px;">

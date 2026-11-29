@@ -1,6 +1,6 @@
 <script lang="ts">
   import Modal from '$lib/components/shared/Modal.svelte';
-  import type { AppSettings, AIProvider, AIProviderType } from '$lib/types';
+  import type { AppSettings, AIProvider, AIProviderType, TerminalProfile } from '$lib/types';
   import { discoverModels, testConnection } from '$lib/utils/model-discovery';
 
   let { open = $bindable(false), settings, onupdate }: {
@@ -11,7 +11,11 @@
 
   const themes = ['tron', 'blade', 'matrix', 'nord', 'cyberpunk'];
 
-  let activeSection = $state<'appearance' | 'audio' | 'providers'>('providers');
+  let activeSection = $state<'appearance' | 'audio' | 'providers' | 'terminal'>('providers');
+  let profileName = $state('');
+  let profileShell = $state('');
+  let profileCwd = $state('');
+  let profileStartup = $state('');
   let editingProvider = $state<AIProvider | null>(null);
   let isNewProvider = $state(false);
   let testResult = $state<{ ok: boolean; message: string } | null>(null);
@@ -185,6 +189,7 @@
     <div style="display:flex;border-bottom:1px solid var(--color-border);margin-bottom:12px;">
       {#each [
         { id: 'providers' as const, label: '⚡ PROVIDERS' },
+        { id: 'terminal' as const, label: '▣ TERMINAL' },
         { id: 'appearance' as const, label: '🎨 APPEARANCE' },
         { id: 'audio' as const, label: '🔊 AUDIO' },
       ] as sec}
@@ -397,6 +402,34 @@
           </div>
         </div>
       {/if}
+
+    {:else if activeSection === 'terminal'}
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--color-text);">
+          <input type="checkbox" checked={settings.shellIntegration === true} onchange={(e) => onupdate({ shellIntegration: (e.target as HTMLInputElement).checked })} />
+          Shell integration (OSC 133 exit codes). Applies to new tabs.
+        </label>
+        <div style="font-size:9px;color:var(--color-text);opacity:0.55;">
+          API keys are stored in the macOS Keychain when it is available. Otherwise they stay in local storage.
+        </div>
+        <h3 style={sectionTitle}>PROFILES</h3>
+        {#each settings.terminalProfiles || [] as profile}
+          <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:4px 0;border-bottom:1px solid var(--color-border);">
+            <span style="color:var(--color-text-bright);">{profile.name}<span style="opacity:0.45;"> · {profile.shell || 'default shell'}</span></span>
+            <button type="button" style="font-size:9px;background:var(--color-error);color:#fff;border:none;cursor:pointer;padding:2px 6px;" onclick={() => onupdate({ terminalProfiles: (settings.terminalProfiles || []).filter((p: TerminalProfile) => p.id !== profile.id) })}>✕</button>
+          </div>
+        {/each}
+        <input bind:value={profileName} placeholder="Profile name" style={inputStyle} />
+        <input bind:value={profileShell} placeholder="Shell path, optional (/bin/zsh)" style={inputStyle} />
+        <input bind:value={profileCwd} placeholder="Start directory, optional" style={inputStyle} />
+        <input bind:value={profileStartup} placeholder="Startup command, optional" style={inputStyle} />
+        <button type="button" style="padding:6px;font-size:10px;letter-spacing:1px;background:var(--color-primary);color:var(--color-bg-primary);border:none;cursor:pointer;" onclick={() => {
+          if (!profileName.trim()) return;
+          const next: TerminalProfile = { id: crypto.randomUUID(), name: profileName.trim(), shell: profileShell.trim(), cwd: profileCwd.trim() || undefined, startupCommand: profileStartup.trim() || undefined };
+          onupdate({ terminalProfiles: [...(settings.terminalProfiles || []), next] });
+          profileName = ''; profileShell = ''; profileCwd = ''; profileStartup = '';
+        }}>ADD PROFILE</button>
+      </div>
 
     {:else if activeSection === 'appearance'}
       <div style="display:flex;flex-direction:column;gap:12px;">

@@ -1,5 +1,6 @@
 use bollard::Docker;
-use bollard::container::{ListContainersOptions, StopContainerOptions, StartContainerOptions, RemoveContainerOptions, LogsOptions, LogOutput};
+use bollard::container::{ListContainersOptions, StopContainerOptions, StartContainerOptions, RemoveContainerOptions, LogsOptions, LogOutput, PruneContainersOptions};
+use bollard::image::PruneImagesOptions;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -162,6 +163,29 @@ pub async fn docker_container_logs(
         }
     }
     Ok(output)
+}
+
+#[tauri::command]
+pub async fn docker_prune(state: tauri::State<'_, DockerState>) -> Result<String, String> {
+    let guard = state.client.lock().await;
+    let docker = guard.as_ref().ok_or("Docker not available")?;
+
+    let containers = docker
+        .prune_containers(None::<PruneContainersOptions<String>>)
+        .await
+        .map_err(|e| format!("prune containers: {e}"))?;
+    let images = docker
+        .prune_images(None::<PruneImagesOptions<String>>)
+        .await
+        .map_err(|e| format!("prune images: {e}"))?;
+
+    let removed = containers.containers_deleted.unwrap_or_default().len()
+        + images.images_deleted.unwrap_or_default().len();
+    let space = containers.space_reclaimed.unwrap_or(0) + images.space_reclaimed.unwrap_or(0);
+    Ok(format!(
+        "Removed {removed} objects, reclaimed {:.1} MB",
+        space as f64 / (1024.0 * 1024.0)
+    ))
 }
 
 #[tauri::command]
